@@ -1,0 +1,95 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # 相依套件的稽核每週自己跑一次。新的 advisory 是在沒有人推 commit 的時候
+  # 出現的，只掛在 push/PR 上就等於「沒有人改程式的那幾週，沒有東西在看」。
+  schedule:
+    - cron: "0 1 * * 1" # 每週一 09:00（台灣）
+  workflow_dispatch:
+
+# 同一個分支連續推送時，取消還在跑的舊工作。不然連推三次會有三份在跑，
+# 而先完成的那份可能是舊的 commit，看板上的綠燈就對不到實際的程式碼。
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: 型別、測試與建置
+    # 定時那一輪只是為了稽核新的 advisory，不需要重跑型別與測試。
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # pnpm/action-setup 必須排在 setup-node 之前：setup-node 的 cache: pnpm
+      # 要問 pnpm store 的路徑，pnpm 還沒裝好的話那一步就失敗。
+      # 版本不寫死，讓它讀 package.json 的 packageManager（pnpm@10.33.1）。
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: 安裝套件
+        run: pnpm install --frozen-lockfile
+
+      # 緊接在安裝後面，因為它驗的就是「這次安裝對不對」：有沒有套件的
+      # install script 被 pnpm 安靜擋掉而沒有人做過決定。
+      #
+      # 放在 CI 比在本機準。這支腳本掃的是 node_modules/.pnpm 的目錄列表，
+      # 而 pnpm 不會清掉那裡的舊目錄，所以本機掃到的是「曾經裝過的」而不是
+      # 「現在裝著的」。實測差了 37 個：本機 202 個目錄，乾淨安裝只有 165 個。
+      # 只有乾淨安裝的那一次才對得上 lockfile，所以 CI 跑出來的才是真的答案。
+      - name: 安裝沒有被安靜擋掉的 build script
+        run: pnpm run builds:check
+
+      # 這個 repo 的 lint 就是 tsc（lint = "tsc -b --noEmit"），不是 ESLint。
+      # 單獨跑一次是為了型別錯誤能先紅，不用等下面比較慢的 vite build。
+      - name: 型別檢查
+        run: pnpm run lint
+
+      # 133 筆。其中三支是「壞了不會有任何畫面告訴你」那一類的守門，而且是這個
+      # repo 自己踩過才寫出來的：
+      #   contrast.test.ts          對比度（a:visited 一竿子打翻會變白底白字）
+      #   punctuation.test.ts       標點
+      #   forbidden-strings.test.ts 不准出現的寫法（例如拿製表線當破折號）
+      # 這類東西壞掉不會有例外、不會有紅字，只會變成沒人看得見的難看畫面，
+      # 所以它們特別需要有人自動跑。
+      #
+      # 附帶一句值得留著的：這份 workflow 第一版就被 forbidden-strings 擋下來，
+      # 因為我在註解裡用了破折號。守門掃的是整個 repo，包含 .github，所以
+      # 把 CI 加進來等於也把這個檔納入了這個 repo 自己的文案規則，這是對的。
+      - name: 測試（含對比度、標點、禁用寫法掃描）
+        run: pnpm test
+
+      - name: 建置
+        run: pnpm run build
+
+  audit:
+    name: 相依套件稽核
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: 安裝套件
+        run: pnpm install --frozen-lockfile
+
+      # 獨立一個 job：這道閘門會因為「今天有人發佈新 advisory」而紅，跟這次
+      # 改了什麼無關。分開之後看板上的紅燈指得出是哪一類問題。
+      #
+      # 腳本本身是 fail closed 的：拿不到 audit 結果時會明確說「這不是
+      # 『沒有漏洞』，是這道檢查本身壞了」並 exit 1。
+      - name: pnpm audit（critical 一律擋、high 須登記）
+        run: pnpm run audit:check
