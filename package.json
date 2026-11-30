@@ -11,7 +11,8 @@
     "preview": "vite preview",
     "test": "vitest run",
     "lint": "tsc -b --noEmit",
-    "audit:check": "node scripts/audit-check.mjs"
+    "audit:check": "node scripts/audit-check.mjs",
+    "builds:check": "node scripts/builds-check.mjs"
   },
   "dependencies": {
     "fflate": "^0.8.2",
@@ -29,5 +30,10 @@
     "typescript": "^5.7.2",
     "vite": "^6.4.6",
     "vitest": "^4.1.12"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild"
+    ]
   }
 }
